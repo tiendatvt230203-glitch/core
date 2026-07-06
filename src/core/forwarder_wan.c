@@ -1,6 +1,5 @@
 #include "../../inc/core/forwarder_wan.h"
 #include "../../inc/core/profile_iface_xdp.h"
-#include "../../inc/core/wan_admin.h"
 
 #include "../../inc/core/crypto_route.h"
 #include "../../inc/core/forwarder_crypto_runtime.h"
@@ -376,17 +375,12 @@ int fwd_wan_build_profile_pool(struct forwarder *fwd, const struct profile_confi
 
     for (int i = 0; i < p->wan_count && n < max_n; i++) {
         int wi = p->wan_indices[i];
-        if (wan_admin_is_down(p->id, fwd->cfg->wans[wi].ifname))
-            continue;
         int dp = config_wan_cfg_to_dp(fwd->cfg, wi);
         if (dp < 0 || !fwd_wan_dp_ok_for_new_traffic(dp))
             continue;
-        int eff = wan_admin_effective_weight(p, fwd->cfg, wi);
-        if (eff <= 0)
-            continue;
         allowed_wans[n] = wi;
         allowed_weights[n] = profile_wan_weight_blended(
-            p, wi, eff);
+            p, wi, p->wan_bandwidth_weight[i]);
         n++;
     }
 
@@ -440,22 +434,13 @@ static int pick_least_loaded_wan(struct forwarder *fwd, int profile_idx, int sel
         struct profile_config *p = &fwd->cfg->profiles[profile_idx];
         int sumw = 0;
         profile_pool = p->wan_count > 0;
+        for (int i = 0; i < p->wan_count; i++)
+            if (p->wan_bandwidth_weight[i] > 0)
+                sumw += p->wan_bandwidth_weight[i];
         for (int i = 0; i < p->wan_count; i++) {
-            int wi = p->wan_indices[i];
-            if (wan_admin_is_down(p->id, fwd->cfg->wans[wi].ifname))
+            if (sumw > 0 && p->wan_bandwidth_weight[i] <= 0)
                 continue;
-            int w = wan_admin_effective_weight(p, fwd->cfg, wi);
-            if (w > 0)
-                sumw += w;
-        }
-        for (int i = 0; i < p->wan_count; i++) {
-            int wi = p->wan_indices[i];
-            if (wan_admin_is_down(p->id, fwd->cfg->wans[wi].ifname))
-                continue;
-            int w = wan_admin_effective_weight(p, fwd->cfg, wi);
-            if (sumw > 0 && w <= 0)
-                continue;
-            int dp = config_wan_cfg_to_dp(fwd->cfg, wi);
+            int dp = config_wan_cfg_to_dp(fwd->cfg, p->wan_indices[i]);
             if (dp < 0 || !fwd_wan_dp_ok_for_new_traffic(dp) || !fwd_wan_has_tx_room(fwd, dp))
                 continue;
             uint32_t d = fwd_mid_to_wan_depth(fwd, dp);
